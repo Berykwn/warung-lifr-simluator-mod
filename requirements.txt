@@ -1,0 +1,7 @@
+rapidocr_onnxruntime
+opencv-python
+numpy
+mss
+pyautogui
+pygetwindow
+pynput
