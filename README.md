@@ -45,8 +45,8 @@ Pesanan (baca 0.25 dtk): Buku tulis 0/1, Soda 0/1
 ### Instalasi
 
 ```bash
-git clone https://github.com/<username>/<nama-repo>.git
-cd <nama-repo>
+git clone https://github.com/Berykwn/warung-lifr-simluator-mod.git
+cd warung-lifr-simluator-mod
 pip install -r requirements.txt
 ```
 
@@ -115,8 +115,8 @@ Gunakan dengan bijak dan risiko ditanggung sendiri. Ikuti ketentuan game. Proyek
 ### Install
 
 ```bash
-git clone https://github.com/<username>/<repo-name>.git
-cd <repo-name>
+git clone https://github.com/Berykwn/warung-lifr-simluator-mod.git
+cd warung-lifr-simluator-mod
 pip install -r requirements.txt
 ```
 

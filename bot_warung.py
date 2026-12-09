@@ -23,7 +23,7 @@ import os
 import re
 import sys
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import cv2
 import numpy as np
@@ -39,6 +39,10 @@ KNOWN_ITEMS = [
     "Kerupuk", "Rengginang", "Kopi susu", "Minuman energi", "Soda",
     "Susu kotak", "Es krim", "Kurma", "Sirup",
     "E-Wallet", "2 GB", "5 GB", "10 GB", "Token listrik",
+    # UI baru (nama panjang bisa terbagi 2 baris)
+    "Wipol", "Sunlight", "Rinso", "Molto", "Garam Segitiga Emas",
+    "Minyak 1L Segitiga Emas", "Granita Teh Tarik", "Granita Cappucino",
+    "Top-up DANA 50 ribu",
 ]
 
 
@@ -49,19 +53,25 @@ def norm(s: str) -> str:
 NORM_ITEMS = {norm(n): n for n in KNOWN_ITEMS}
 
 
-def match_item(text: str, min_ratio: float = 0.75):
-    """Cocokkan teks OCR (bisa typo) ke nama barang yang dikenal."""
+def best_item(text: str):
+    """(nama barang dikenal paling mirip, rasio kemiripan)."""
     t = norm(text)
     if not t:
-        return None
+        return None, 0.0
     if t in NORM_ITEMS:
-        return NORM_ITEMS[t]
+        return NORM_ITEMS[t], 1.0
     best, best_r = None, 0.0
     for k, name in NORM_ITEMS.items():
         r = difflib.SequenceMatcher(None, t, k).ratio()
         if r > best_r:
             best, best_r = name, r
-    return best if best_r >= min_ratio else None
+    return best, best_r
+
+
+def match_item(text: str, min_ratio: float = 0.75):
+    """Cocokkan teks OCR (bisa typo) ke nama barang yang dikenal."""
+    best, r = best_item(text)
+    return best if r >= min_ratio else None
 
 
 # ------------------------------------------------------------------- OCR ---
@@ -132,6 +142,41 @@ PRICE_RE = re.compile(r"\d[\d.,:]*\d{3}")
 
 def is_numeric_text(t):
     return bool(re.fullmatch(r"[\d.,:\s/]+\w?", t))
+
+
+def find_wrap(text, a, cands, skip=()):
+    """Index kotak di `cands` yang merupakan baris ke-2 dari nama `text`
+    (kotak `a`), misal 'Granita Teh' + 'Tarik'. Hanya digabung kalau hasil
+    gabungan lebih cocok dengan nama barang yang dikenal."""
+    best_j, best_r = None, max(best_item(text)[1], 0.84)
+    for j, b in enumerate(cands):
+        if j in skip or b is a:
+            continue
+        gap = b.y1 - a.y2
+        if not (-0.35 * a.h < gap < 0.8 * a.h and abs(b.h - a.h) < 0.5 * a.h):
+            continue
+        if min(abs(b.cx - a.cx), abs(b.x1 - a.x1)) > 1.5 * a.h:
+            continue
+        r = best_item(text + " " + b.text)[1]
+        if r > best_r:
+            best_j, best_r = j, r
+    return best_j
+
+
+def merge_wrapped(boxes):
+    """Gabungkan nama barang yang terbagi 2 baris. Kotak hasil memakai
+    posisi & ukuran baris pertama, hanya teksnya yang digabung."""
+    boxes = sorted(boxes, key=lambda b: b.cy)
+    out, used = [], set()
+    for i, a in enumerate(boxes):
+        if i in used:
+            continue
+        j = find_wrap(a.text, a, boxes, skip=used | {i})
+        if j is not None:
+            used.add(j)
+            a = replace(a, text=a.text + " " + boxes[j].text)
+        out.append(a)
+    return out
 
 
 # ------------------------------------------------------------- pesanan ---
@@ -224,12 +269,18 @@ def parse_order(boxes):
         elif (len(norm(b.text)) >= 2 and not is_numeric_text(b.text)
               and norm(b.text) not in NOTE_WORDS):
             names.append(b)
+    names = merge_wrapped(names)  # nama 2 baris, misal 'Granita Teh' + 'Tarik'
 
     items, used = [], set()
     for b, m in sorted(counts, key=lambda t: t[0].cy):
         raw = re.sub(r"\((stok|habis)\)?", " ", b.text[: m.start()], flags=re.I)
         raw = re.sub(r"[^A-Za-z0-9 .-]", " ", raw).strip()
-        if len(norm(raw)) < 2:  # nama ada di kotak teks terpisah
+        if len(norm(raw)) >= 2:  # nama satu kotak dgn angka; baris ke-2 terpisah?
+            j = find_wrap(raw, b, names, skip=used)
+            if j is not None:
+                used.add(j)
+                raw += " " + names[j].text
+        else:  # nama ada di kotak teks terpisah
             best, best_d = None, 1e9
             for i, nb in enumerate(names):
                 dy = abs(nb.cy - b.cy)
@@ -250,8 +301,8 @@ def parse_order(boxes):
 # ----------------------------------------------------------- kalibrasi ---
 # panel barang: (judul, lebar ke kiri/kanan, tinggi ke bawah) dalam satuan
 # lebar tulisan judul -> label barang hanya diambil dari dalam panel
-PANEL_HEADERS = [("DAPUR & RUMAH TANGGA", 1.2, 1.95),
-                 ("MINUMAN & CAMILAN", 1.25, 2.2),
+PANEL_HEADERS = [("DAPUR & RUMAH TANGGA", 1.35, 2.1),
+                 ("MINUMAN & CAMILAN", 1.5, 2.4),
                  ("KONTER PULSA", 2.3, 1.0)]
 
 
@@ -281,8 +332,8 @@ def calibrate(boxes):
 
     badges = [b for b in boxes if BADGE_RE.match(b.text) and "." not in b.text
               and b.w < 3 * b.h and not in_roi(b)]
-    texts = [b for b in boxes if not is_numeric_text(b.text)
-             and len(norm(b.text)) >= 2 and not in_roi(b)]
+    texts = merge_wrapped([b for b in boxes if not is_numeric_text(b.text)
+                           and len(norm(b.text)) >= 2 and not in_roi(b)])
 
     def badge_for(lab):
         """Angka stok: di atas label, sedikit ke kanan."""
@@ -343,7 +394,12 @@ def lookup(positions, name):
         r = difflib.SequenceMatcher(None, norm(k), norm(name)).ratio()
         if r > best_r:
             best, best_r = k, r
-    return best if best_r >= 0.75 else None
+    if best_r >= 0.75:
+        return best
+    # baris ke-2 nama tidak terbaca: 'Granita Teh' -> 'Granita Teh Tarik'
+    n = norm(name)
+    pre = [k for k in positions if len(n) >= 4 and norm(k).startswith(n)]
+    return pre[0] if len(pre) == 1 else None
 
 
 # -------------------------------------------------------------- dialog ---
@@ -518,8 +574,10 @@ def rg_find_plate(img):
     if n < 2:
         return None
     i = 1 + int(np.argmax(st[1:, cv2.CC_STAT_AREA]))
-    x, y, w, h, _ = st[i]
+    x, y, w, h, area = st[i]
     if w * k < img.shape[1] * 0.12 or not (0.8 < w / max(h, 1) < 1.25):
+        return None
+    if area < 0.25 * w * h:  # cuma garis tepi (misal bingkai panel biru), bukan piring
         return None
     return ((x + w / 2) * k, (y + h / 2) * k, w * k / 2, hsv)
 
@@ -800,19 +858,18 @@ def test_mode(args):
               f"| klik di ({d[1].cx:.0f}, {d[1].cy:.0f}) '{d[1].text}'" if d and d[1] else "")
         if d:
             continue
-        hit = False
-        for gname, (_k, fn) in AUTOPLAY_GAMES.items():
-            action, visible = fn(img)
-            if visible:
-                print(f"Mini-game {gname} terdeteksi. Langkah berikut:",
-                      action[-1] if action and action[0] == "click" else
-                      (action[3] if action else "(tunggu)"))
-                hit = True
-                break
-        if hit:
-            continue
         t = time.time()
         mb = run_ocr(img, scale=1.0, det=(800, "max"))
+        # sama seperti mode jalan: mini-game dikenali dari judulnya dulu,
+        # supaya warna biru di layar warung tidak dikira mini-game
+        gname = detect_autoplay_game(mb)
+        if gname:
+            action, visible = AUTOPLAY_GAMES[gname][1](img)
+            print(f"Mini-game {gname} terdeteksi. Langkah berikut:",
+                  "(tidak terlihat)" if not visible else
+                  action[-1] if action and action[0] == "click" else
+                  (action[3] if action else "(tunggu)"))
+            continue
         ms = detect_mission(mb)
         print(f"Cek misi ({time.time() - t:.2f} dtk):",
               f"{ms[0]}" + (f" -> klik '{ms[1].text}' di ({ms[1].cx:.0f}, {ms[1].cy:.0f})"

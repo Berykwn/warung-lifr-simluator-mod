@@ -1,4 +1,0 @@
-terbaca: [('Mie goreng', 0, 1)]
-103,43  PESANAN
-257,84  0/1
-79,91  Mie goreng
